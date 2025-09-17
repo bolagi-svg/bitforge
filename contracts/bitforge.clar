@@ -178,3 +178,167 @@
     (ok token-id)
   )
 )
+
+;; Secure NFT Ownership Transfer
+(define-public (transfer-nft
+    (token-id uint)
+    (recipient principal)
+  )
+  (let ((token (unwrap! (get-token-info token-id) err-invalid-token)))
+    ;; Transfer Validation Checks
+    (asserts! (validate-recipient recipient) err-invalid-recipient)
+    (asserts! (is-eq tx-sender (get owner token)) err-not-token-owner)
+    (asserts! (not (get is-staked token)) err-already-staked)
+
+    ;; Ownership Update Execution
+    (map-set tokens { token-id: token-id } (merge token { owner: recipient }))
+    (ok true)
+  )
+)
+
+;; DECENTRALIZED MARKETPLACE - TRADING INFRASTRUCTURE  
+
+;; Create NFT Market Listing
+(define-public (list-nft
+    (token-id uint)
+    (price uint)
+  )
+  (let ((token (unwrap! (get-token-info token-id) err-invalid-token)))
+    ;; Listing Validation Requirements
+    (asserts! (> price u0) err-invalid-price)
+    (asserts! (is-eq tx-sender (get owner token)) err-not-token-owner)
+    (asserts! (not (get is-staked token)) err-already-staked)
+
+    ;; Market Listing Creation
+    (map-set token-listings { token-id: token-id } {
+      price: price,
+      seller: tx-sender,
+      active: true,
+    })
+    (ok true)
+  )
+)
+
+;; Execute NFT Purchase Transaction
+(define-public (purchase-nft (token-id uint))
+  (let (
+      (listing (unwrap! (get-listing token-id) err-listing-not-found))
+      (price (get price listing))
+      (seller (get seller listing))
+      (fee (/ (* price (var-get protocol-fee)) u1000))
+    )
+    ;; Purchase Eligibility Validation
+    (asserts! (get active listing) err-listing-not-found)
+
+    ;; Payment Processing Phase
+    (try! (stx-transfer? price tx-sender seller))
+    (try! (stx-transfer? fee tx-sender (as-contract tx-sender)))
+
+    ;; Asset Transfer Execution
+    (try! (transfer-nft token-id tx-sender))
+
+    ;; Listing Deactivation
+    (map-set token-listings { token-id: token-id } {
+      price: u0,
+      seller: seller,
+      active: false,
+    })
+    (ok true)
+  )
+)
+
+;; FRACTIONAL OWNERSHIP SYSTEM - LIQUID ASSET DIVISION
+
+;; Transfer Fractional Share Ownership
+(define-public (transfer-shares
+    (token-id uint)
+    (recipient principal)
+    (share-amount uint)
+  )
+  (let (
+      (sender-shares (unwrap! (get-fractional-shares token-id tx-sender)
+        err-insufficient-balance
+      ))
+      (current-recipient-shares (default-to { shares: u0 } (get-fractional-shares token-id recipient)))
+      (recipient-new-shares (unwrap! (safe-add (get shares current-recipient-shares) share-amount)
+        err-overflow
+      ))
+    )
+    ;; Share Transfer Validation
+    (asserts! (validate-recipient recipient) err-invalid-recipient)
+    (asserts! (>= (get shares sender-shares) share-amount)
+      err-insufficient-balance
+    )
+
+    ;; Sender Share Balance Update
+    (map-set fractional-ownership {
+      token-id: token-id,
+      owner: tx-sender,
+    } { shares: (- (get shares sender-shares) share-amount) }
+    )
+
+    ;; Recipient Share Balance Update  
+    (map-set fractional-ownership {
+      token-id: token-id,
+      owner: recipient,
+    } { shares: recipient-new-shares }
+    )
+    (ok true)
+  )
+)
+
+;; AUTONOMOUS STAKING SYSTEM - YIELD GENERATION ENGINE
+
+;; Activate NFT Staking for Yield Generation
+(define-public (stake-nft (token-id uint))
+  (let ((token (unwrap! (get-token-info token-id) err-invalid-token)))
+    ;; Staking Eligibility Verification
+    (asserts! (is-eq tx-sender (get owner token)) err-not-token-owner)
+    (asserts! (not (get is-staked token)) err-already-staked)
+
+    ;; Token Staking Status Activation
+    (map-set tokens { token-id: token-id }
+      (merge token {
+        is-staked: true,
+        stake-timestamp: stacks-block-height,
+      })
+    )
+
+    ;; Reward Tracking Initialization
+    (map-set staking-rewards { token-id: token-id } {
+      accumulated-yield: u0,
+      last-claim: stacks-block-height,
+    })
+
+    ;; Global Staking Counter Update
+    (var-set total-staked (+ (var-get total-staked) u1))
+    (ok true)
+  )
+)
+
+;; Deactivate NFT Staking and Claim Final Rewards
+(define-public (unstake-nft (token-id uint))
+  (let (
+      (token (unwrap! (get-token-info token-id) err-invalid-token))
+      (rewards (unwrap! (get-staking-rewards token-id) err-not-staked))
+    )
+    ;; Unstaking Authorization Validation
+    (asserts! (is-eq tx-sender (get owner token)) err-not-token-owner)
+    (asserts! (get is-staked token) err-not-staked)
+
+    ;; Final Reward Distribution
+    (try! (claim-staking-rewards token-id))
+
+    ;; Token Staking Status Deactivation
+    (map-set tokens { token-id: token-id }
+      (merge token {
+        is-staked: false,
+        stake-timestamp: u0,
+      })
+    )
+
+    ;; Global Staking Counter Update
+    (var-set total-staked (- (var-get total-staked) u1))
+    (ok true)
+  )
+)
